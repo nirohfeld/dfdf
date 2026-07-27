@@ -50,8 +50,14 @@ final class MemoryService {
             link(project, to: meeting)
         }
 
+        // A re-run of the final pass (retry, reprocess) replaces the
+        // meeting's extracted outcomes rather than duplicating them.
+        for stale in meeting.decisions { modelContext.delete(stale) }
+        for stale in meeting.actionItems where !stale.isDone { modelContext.delete(stale) }
+
         for ref in intelligence.decisions where !ref.text.isEmpty {
             let decision = Decision(text: ref.text, context: ref.context)
+            decision.evidence = ref.sourceSegmentIDs.joined(separator: ",")
             decision.createdAt = meeting.startedAt
             decision.meeting = meeting
             modelContext.insert(decision)
@@ -59,6 +65,10 @@ final class MemoryService {
 
         for ref in intelligence.actionItems where !ref.title.isEmpty {
             let item = ActionItem(title: ref.title, details: ref.details, due: ref.due)
+            item.deadline = ref.deadline
+            item.status = ref.status.isEmpty ? "proposed" : ref.status
+            item.confidence = min(max(ref.confidence, 0), 1)
+            item.evidence = ref.sourceSegmentIDs.joined(separator: ",")
             item.createdAt = meeting.startedAt
             item.meeting = meeting
             if !ref.owner.isEmpty, ref.owner != "You" {

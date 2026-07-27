@@ -44,6 +44,9 @@ final class AppState {
     /// Meeting opened in the detail column, if any.
     var openMeetingID: PersistentIdentifier?
     var isCommandPaletteVisible = false
+    /// One-time acknowledgment that the user is responsible for any
+    /// required participant consent before recording.
+    var showConsentPrompt = false
 
     private var intelligence: IntelligenceService?
 
@@ -54,6 +57,9 @@ final class AppState {
         recorder.configure(modelContext: modelContext, intelligence: intelligence)
         detection.isEnabled = SettingsStore.autoDetectMeetings
         detection.start()
+        // Enforce the retention window for any audio left over from
+        // earlier sessions.
+        MeetingAudioStore.purgeExpired()
     }
 
     func open(meeting: Meeting) {
@@ -62,6 +68,10 @@ final class AppState {
     }
 
     func toggleRecording() {
+        if !recorder.isRecording && !SettingsStore.consentAcknowledged {
+            showConsentPrompt = true
+            return
+        }
         Task {
             if recorder.isRecording {
                 await recorder.stopSession()
@@ -69,5 +79,12 @@ final class AppState {
                 await recorder.startSession(sourceApp: detection.detectedApp)
             }
         }
+    }
+
+    /// Called when the user confirms the consent prompt.
+    func acknowledgeConsentAndStart() {
+        SettingsStore.consentAcknowledged = true
+        showConsentPrompt = false
+        toggleRecording()
     }
 }

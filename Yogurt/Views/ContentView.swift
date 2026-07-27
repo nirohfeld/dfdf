@@ -22,12 +22,22 @@ struct ContentView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if appState.recorder.isRecording {
                 LiveSessionBar()
+            } else if appState.recorder.status == .processing {
+                ProcessingBar()
             }
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 RecordButton()
             }
+        }
+        .alert("Before Yogurt listens", isPresented: $appState.showConsentPrompt) {
+            Button("I understand — start listening") {
+                appState.acknowledgeConsentAndStart()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Yogurt records your microphone and system audio during meetings. Depending on where you and the other participants are, you may be required to get their consent before recording. You are responsible for obtaining any required consent.")
         }
     }
 
@@ -93,6 +103,8 @@ struct LiveSessionBar: View {
                 .font(Theme.monoTime())
                 .foregroundStyle(.secondary)
 
+            connectionChip
+
             if let app = appState.recorder.currentMeeting?.sourceApp {
                 Pill(text: app, icon: "video")
             }
@@ -119,6 +131,20 @@ struct LiveSessionBar: View {
         .onReceive(ticker) { now = $0 }
     }
 
+    /// Visible connection state: Live, Reconnecting, or Processing locally.
+    /// A network interruption delays transcription; it never loses audio.
+    @ViewBuilder
+    private var connectionChip: some View {
+        switch appState.recorder.connectionStatus {
+        case .live:
+            Pill(text: "Live", icon: "dot.radiowaves.left.and.right", tint: .green)
+        case .reconnecting:
+            Pill(text: "Reconnecting", icon: "arrow.triangle.2.circlepath", tint: .orange)
+        case .processingLocally:
+            Pill(text: "Processing locally", icon: "internaldrive", tint: .secondary)
+        }
+    }
+
     private var elapsedText: String {
         let seconds = Int(appState.recorder.elapsed)
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
@@ -127,8 +153,30 @@ struct LiveSessionBar: View {
     private var latestPartial: String {
         let system = appState.recorder.systemPartial
         let mic = appState.recorder.micPartial
-        if !system.isEmpty { return "Them: \(system)" }
+        if !system.isEmpty { return "Speaker 1: \(system)" }
         if !mic.isEmpty { return "You: \(mic)" }
         return ""
+    }
+}
+
+/// Slim strip shown while the post-meeting pipeline runs (finishing
+/// transcription, diarization, notes).
+struct ProcessingBar: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        HStack(spacing: Theme.Space.m) {
+            ProgressView().controlSize(.small)
+            Text(appState.recorder.processingStep.isEmpty
+                 ? "Processing your last meeting…"
+                 : appState.recorder.processingStep)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(.horizontal, Theme.Space.l)
+        .padding(.vertical, Theme.Space.s)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
     }
 }

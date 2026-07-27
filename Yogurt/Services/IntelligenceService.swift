@@ -1,12 +1,13 @@
 import Foundation
 import SwiftData
 
-/// The post-meeting intelligence pass.
+/// The final post-meeting intelligence pass.
 ///
-/// One structured-output call to Claude turns a raw transcript into a title,
-/// a TLDR, full notes, and the entities that feed Yogurt's long-term memory:
-/// people, companies, projects, decisions, and action items. The result is
-/// then merged into the graph by `MemoryService`.
+/// Runs after transcription (and diarization, when enabled) settles. One
+/// structured-output call to Claude turns the immutable transcript — plus
+/// the rolling live state built during the meeting — into the durable
+/// record: title, TLDR, notes, decisions, action items with evidence, and
+/// the entities that feed Yogurt's long-term memory graph.
 @MainActor
 final class IntelligenceService {
 
@@ -41,7 +42,7 @@ final class IntelligenceService {
         let client = ClaudeService(model: SettingsStore.selectedModel)
 
         let json = try await client.complete(
-            system: Self.systemPrompt,
+            system: Self.systemPrompt(),
             user: Self.userPrompt(transcript: transcript, memoryContext: memoryContext, meeting: meeting),
             schema: Self.schema,
             maxTokens: 16000
@@ -62,21 +63,32 @@ final class IntelligenceService {
 
     // MARK: Prompting
 
-    private static let systemPrompt = """
-    You are the intelligence layer of Yogurt, a macOS meeting companion. \
-    You receive the transcript of a meeting the user just attended. "You" \
-    lines are the user speaking; "Them" lines are everyone else, merged into \
-    one stream (the transcript cannot distinguish individual remote speakers \
-    — infer identities from context when people address each other by name).
+    private static func systemPrompt() -> String {
+        """
+        You are the intelligence layer of Yogurt, a macOS meeting companion. \
+        You receive the final transcript of a meeting the user attended. \
+        Lines are prefixed with a segment ID like [seg_12]. "You" is always \
+        the user (microphone channel). Other speakers come from system audio \
+        — labelled "Speaker 1", "Speaker 2", … or with real names when known. \
+        Infer identities from context when people address each other by name.
 
-    Your job is to build durable memory, not minutes. Extract only what will \
-    matter next week: real commitments, real decisions, and the people, \
-    companies, and projects involved. Be precise and conservative — an empty \
-    list is better than an invented entry. Never include the user themselves \
-    in the people list. Write the summary in calm, plain language addressed \
-    to the user ("You agreed to…"), and keep the TLDR to two or three \
-    sentences. For due dates, keep the phrasing exactly as spoken.
-    """
+        Your job is to build durable memory, not minutes. Extract only what \
+        will matter next week: real commitments, real decisions, and the \
+        people, companies, and projects involved. Be precise and conservative \
+        — an empty list is better than an invented entry. Never include the \
+        user themselves in the people list.
+
+        Evidence: every decision and action item must cite the segment IDs it \
+        came from in source_segment_ids. For due dates keep the phrasing \
+        exactly as spoken in "due", and put an ISO yyyy-MM-dd date in \
+        "deadline" only when it can be confidently inferred. status is \
+        "proposed" unless the commitment was explicitly confirmed. The \
+        transcript may mix languages (for example Hebrew and English); quote \
+        names and terms as spoken, never translated. \
+        \(SettingsStore.notesLanguage.promptInstruction) Keep the TLDR to \
+        two or three sentences addressed to the user ("You agreed to…").
+        """
+    }
 
     private static func userPrompt(transcript: String, memoryContext: String, meeting: Meeting) -> String {
         var prompt = ""
@@ -88,13 +100,24 @@ final class IntelligenceService {
 
             """
         }
+        if let state = meeting.liveState, !state.isEmpty,
+           let data = try? JSONEncoder().encode(state),
+           let json = String(data: data, encoding: .utf8) {
+            prompt += """
+            Rolling state tracked during the meeting (segment IDs it cites \
+            may be stale if the transcript was re-diarized — always cite the \
+            final transcript below):
+            \(json)
+
+            """
+        }
         let formatter = DateFormatter()
         formatter.dateStyle = .full
         formatter.timeStyle = .short
         prompt += """
         Meeting started \(formatter.string(from: meeting.startedAt)).
 
-        Transcript:
+        Final transcript:
         \(transcript)
         """
         return prompt
@@ -105,6 +128,12 @@ final class IntelligenceService {
     static let schema: JSONValue = {
         func str(_ description: String) -> JSONValue {
             .object(["type": .string("string"), "description": .string(description)])
+        }
+        func num(_ description: String) -> JSONValue {
+            .object(["type": .string("number"), "description": .string(description)])
+        }
+        func strArray() -> JSONValue {
+            .object(["type": .string("array"), "items": .object(["type": .string("string")])])
         }
         func arr(of item: JSONValue) -> JSONValue {
             .object(["type": .string("array"), "items": item])
@@ -139,23 +168,31 @@ final class IntelligenceService {
             "decisions": arr(of: obj([
                 "text": str("The decision, stated plainly."),
                 "context": str("Why it was made or what it unblocks, else empty."),
+                "source_segment_ids": strArray(),
             ])),
             "action_items": arr(of: obj([
                 "title": str("The commitment, phrased as a task."),
                 "owner": str("Name of who owns it; 'You' if the user does; empty if unclear."),
                 "due": str("Due date exactly as spoken, else empty."),
+                "deadline": str("ISO yyyy-MM-dd when confidently inferable, else empty."),
                 "details": str("Any clarifying detail, else empty."),
+                "status": str("'proposed' or 'confirmed'."),
+                "confidence": num("Extraction confidence 0..1."),
+                "source_segment_ids": strArray(),
             ])),
         ])
     }()
 
     // MARK: Transcript rendering
 
+    /// Renders the immutable transcript with segment IDs and resolved
+    /// speaker names, merged across channels by meeting-clock time.
     static func renderTranscript(_ meeting: Meeting) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return meeting.sortedSegments
-            .map { "[\(formatter.string(from: $0.timestamp))] \($0.speaker): \($0.text)" }
+        meeting.sortedSegments
+            .map { segment in
+                let speaker = meeting.displayName(forSpeaker: segment.speaker)
+                return "[\(segment.localID)] \(speaker): \(segment.text)"
+            }
             .joined(separator: "\n")
     }
 }

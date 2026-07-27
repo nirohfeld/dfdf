@@ -77,6 +77,7 @@ struct ActionItemRow: View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
             Button {
                 item.isDone.toggle()
+                item.status = item.isDone ? "done" : "proposed"
                 try? modelContext.save()
             } label: {
                 Image(systemName: item.isDone ? "checkmark.circle.fill" : "circle")
@@ -96,6 +97,12 @@ struct ActionItemRow: View {
                     }
                     if !item.due.isEmpty {
                         Pill(text: item.due, icon: "calendar", tint: Theme.accent)
+                    } else if !item.deadline.isEmpty {
+                        Pill(text: item.deadline, icon: "calendar", tint: Theme.accent)
+                    }
+                    if item.confidence < 0.7 {
+                        Pill(text: "unsure", icon: "questionmark", tint: .orange)
+                            .help("Yogurt wasn't certain about this one — check the transcript (\(item.evidence)).")
                     }
                     if showMeeting, let meeting = item.meeting {
                         Text(meeting.title)
@@ -158,8 +165,9 @@ private struct FirstRunCard: View {
             Text("""
             Yogurt listens alongside you — it never joins the call. Join your \
             next meeting in Zoom, Meet, Teams, or anywhere else, press Listen, \
-            and Yogurt will transcribe it on this Mac, summarize what mattered, \
-            and remember the people, projects, and promises forever.
+            and Yogurt will transcribe it live (Hebrew, English, or both), \
+            summarize what mattered, and remember the people, projects, and \
+            promises forever.
             """)
             .font(.body)
             .foregroundStyle(.secondary)
@@ -174,9 +182,9 @@ private struct FirstRunCard: View {
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.accent)
 
-                if KeychainStore.loadAPIKey() == nil {
+                if !TranscriptionCredentialProvider().isConfigured || KeychainStore.loadAPIKey() == nil {
                     SettingsLink {
-                        Text("Add your Anthropic API key first")
+                        Text("Finish setup in Settings first")
                     }
                     .buttonStyle(.link)
                 }

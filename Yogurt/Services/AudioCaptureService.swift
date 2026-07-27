@@ -2,13 +2,8 @@ import AVFoundation
 import Foundation
 import ScreenCaptureKit
 
-/// One of the two audio streams Yogurt listens to during a meeting.
-enum AudioSource: String {
-    /// The user's microphone → attributed to "You".
-    case microphone
-    /// System audio (the other participants) → attributed to "Them".
-    case system
-}
+// The two capture sources feed the shared `AudioChannel` pipeline defined
+// in Models.swift: microphone → "You", system audio → remote participants.
 
 // MARK: - Microphone
 

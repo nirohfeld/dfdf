@@ -27,9 +27,7 @@
 	<key>NSHumanReadableCopyright</key>
 	<string></string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Yogurt listens to your side of meetings so it can transcribe and remember them for you. Audio is transcribed on this Mac.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Yogurt transcribes meeting audio on-device so you never have to take notes.</string>
+	<string>Yogurt listens to your side of meetings so it can transcribe and remember them for you. Capture is only active during a session you start.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Yogurt captures system audio so it can hear the other side of your meetings. Nothing is recorded unless a session is running.</string>
 </dict>

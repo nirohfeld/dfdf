@@ -19,6 +19,17 @@ final class Meeting {
     /// Raw value of `ProcessingState`.
     var processingStateRaw: String = ProcessingState.recording.rawValue
 
+    /// JSON-encoded `[String: String]` mapping raw speaker labels
+    /// ("Speaker 1") to user-chosen names ("Dana"). Applied meeting-wide.
+    var speakerNamesJSON: String = "{}"
+
+    /// JSON-encoded `MeetingState` — the rolling structured state updated
+    /// during the meeting and finalized afterwards.
+    var liveStateJSON: String = ""
+
+    /// Whether encrypted raw audio for this meeting is still on disk.
+    var hasRetainedAudio: Bool = false
+
     @Relationship(deleteRule: .cascade, inverse: \TranscriptSegment.meeting)
     var segments: [TranscriptSegment] = []
 
@@ -48,41 +59,127 @@ final class Meeting {
         return endedAt.timeIntervalSince(startedAt)
     }
 
+    /// Segments from both channels merged on the shared monotonic timeline.
     var sortedSegments: [TranscriptSegment] {
-        segments.sorted { $0.timestamp < $1.timestamp }
+        segments.sorted { ($0.startMs, $0.timestamp) < ($1.startMs, $1.timestamp) }
     }
 
     var hasSummary: Bool { !tldr.isEmpty || !summaryMarkdown.isEmpty }
+
+    // MARK: Speaker names
+
+    var speakerNames: [String: String] {
+        get {
+            (try? JSONDecoder().decode([String: String].self, from: Data(speakerNamesJSON.utf8))) ?? [:]
+        }
+        set {
+            speakerNamesJSON = (try? String(data: JSONEncoder().encode(newValue), encoding: .utf8)) ?? "{}"
+        }
+    }
+
+    func displayName(forSpeaker label: String) -> String {
+        speakerNames[label] ?? label
+    }
+
+    func rename(speaker label: String, to name: String) {
+        var names = speakerNames
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty || trimmed == label {
+            names.removeValue(forKey: label)
+        } else {
+            names[label] = trimmed
+        }
+        speakerNames = names
+    }
+
+    // MARK: Live state
+
+    var liveState: MeetingState? {
+        get {
+            guard !liveStateJSON.isEmpty else { return nil }
+            return try? JSONDecoder().decode(MeetingState.self, from: Data(liveStateJSON.utf8))
+        }
+        set {
+            guard let newValue,
+                  let data = try? JSONEncoder().encode(newValue),
+                  let json = String(data: data, encoding: .utf8)
+            else {
+                liveStateJSON = ""
+                return
+            }
+            liveStateJSON = json
+        }
+    }
 }
 
 enum ProcessingState: String, Codable {
     /// Session in progress; transcript is still being written.
     case recording
-    /// Ended; waiting for or running the intelligence pass.
+    /// Ended; running diarization and/or the final intelligence pass.
     case processing
-    /// Intelligence pass finished (or was skipped).
+    /// Finished (or intelligence was skipped).
     case ready
-    /// Intelligence pass failed; transcript is intact and retry is possible.
+    /// A post-meeting step failed; transcript is intact and retry is possible.
     case failed
 }
 
 // MARK: - Transcript
 
+/// Which capture pipeline a segment came from.
+enum AudioChannel: String, Codable {
+    /// The user's microphone → guaranteed identity "You".
+    case microphone
+    /// System audio → remote participants.
+    case system
+}
+
 @Model
 final class TranscriptSegment {
+    /// Stable per-meeting ID ("seg_12") used as evidence by the
+    /// intelligence layer. Never regenerated.
+    var localID: String = ""
+    /// Wall-clock time, for display.
     var timestamp: Date = Date.now
-    /// "You" for microphone audio, "Them" for system audio.
+    /// Milliseconds since meeting start on the shared monotonic clock.
+    var startMs: Int = 0
+    var endMs: Int = 0
+    /// Raw value of `AudioChannel`.
+    var channelRaw: String = AudioChannel.microphone.rawValue
+    /// Raw speaker label: "You" for the mic channel; "Speaker N" for the
+    /// system channel. Display names resolve through `Meeting.speakerNames`.
     var speaker: String = "You"
     var text: String = ""
+    /// Final segments are the durable source of truth; provisional partials
+    /// are never persisted, so stored segments are always final. Kept for
+    /// forward compatibility with replaceable diarized transcripts.
+    var isFinal: Bool = true
+    /// Realtime item ID (or diarization segment ID) used for de-duplication.
+    var remoteID: String = ""
+
     var meeting: Meeting?
 
-    init(timestamp: Date, speaker: String, text: String) {
+    init(
+        localID: String,
+        timestamp: Date,
+        startMs: Int,
+        endMs: Int,
+        channel: AudioChannel,
+        speaker: String,
+        text: String,
+        remoteID: String = ""
+    ) {
+        self.localID = localID
         self.timestamp = timestamp
+        self.startMs = startMs
+        self.endMs = endMs
+        self.channelRaw = channel.rawValue
         self.speaker = speaker
         self.text = text
+        self.remoteID = remoteID
     }
 
-    var isMe: Bool { speaker == "You" }
+    var channel: AudioChannel { AudioChannel(rawValue: channelRaw) ?? .microphone }
+    var isMe: Bool { channel == .microphone }
 }
 
 // MARK: - Memory entities
@@ -165,6 +262,15 @@ final class ActionItem {
     /// Due date as spoken ("by Friday", "before the QBR") — kept verbatim
     /// because human phrasing carries more meaning than a guessed date.
     var due: String = ""
+    /// ISO 8601 date (yyyy-MM-dd) when one can be inferred confidently,
+    /// else empty.
+    var deadline: String = ""
+    /// Lifecycle: "proposed", "confirmed", "done" (mirrors `isDone`).
+    var status: String = "proposed"
+    /// Extraction confidence 0…1 from the intelligence pass.
+    var confidence: Double = 1.0
+    /// Comma-joined transcript segment IDs this item was extracted from.
+    var evidence: String = ""
     var isDone: Bool = false
     var createdAt: Date = Date.now
 
@@ -176,12 +282,18 @@ final class ActionItem {
         self.details = details
         self.due = due
     }
+
+    var evidenceSegmentIDs: [String] {
+        evidence.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
+    }
 }
 
 @Model
 final class Decision {
     var text: String = ""
     var context: String = ""
+    /// Comma-joined transcript segment IDs this decision was extracted from.
+    var evidence: String = ""
     var createdAt: Date = Date.now
     var meeting: Meeting?
 

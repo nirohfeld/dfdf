@@ -1,7 +1,10 @@
 import Foundation
 
-/// Everything the intelligence pass extracts from one meeting transcript.
-/// Mirrors the JSON schema sent to Claude (see `IntelligenceService.schema`).
+/// Everything the final intelligence pass extracts from one meeting
+/// transcript. Mirrors the JSON schema sent to Claude (see
+/// `IntelligenceService.schema`). The LLM only interprets the transcript —
+/// it never rewrites it — and every decision and action item carries the
+/// transcript segment IDs it was extracted from.
 struct MeetingIntelligence: Codable {
     struct PersonRef: Codable {
         let name: String
@@ -23,13 +26,32 @@ struct MeetingIntelligence: Codable {
     struct DecisionRef: Codable {
         let text: String
         let context: String
+        let sourceSegmentIDs: [String]
+
+        enum CodingKeys: String, CodingKey {
+            case text, context
+            case sourceSegmentIDs = "source_segment_ids"
+        }
     }
 
     struct ActionItemRef: Codable {
         let title: String
         let owner: String
+        /// Due phrasing exactly as spoken ("by Thursday"), else empty.
         let due: String
+        /// ISO yyyy-MM-dd when confidently inferable, else empty.
+        let deadline: String
         let details: String
+        /// "proposed" | "confirmed"
+        let status: String
+        /// 0…1
+        let confidence: Double
+        let sourceSegmentIDs: [String]
+
+        enum CodingKeys: String, CodingKey {
+            case title, owner, due, deadline, details, status, confidence
+            case sourceSegmentIDs = "source_segment_ids"
+        }
     }
 
     let title: String
